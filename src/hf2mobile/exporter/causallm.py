@@ -14,6 +14,7 @@ from hf2mobile.constant import (
     GENERATION_CONFIG_FILE,
     INPUT_KWARGS_TYPE,
     KV_CACHE_PARAM_NAME,
+    QNN_SUBGRAPH_DIR,
     SUPPORTED_TARGETS,
     TOKENIZER_CONFIG_FILE,
     TOKENIZER_FILE,
@@ -30,6 +31,7 @@ from hf2mobile.utils.logger import logger
 from hf2mobile.utils.onnx_helper import optimize_onnx, save_onnx_ir
 
 from .onnx.fusion import fuse_group_query_attention, fuse_rms_norm
+from .onnx.partition import partition_non_dynamic_subgraphs
 from .onnx.postprocess import CausalLMONNXPostprocessor
 from .submodules import SubgraphExporterInterface
 
@@ -153,9 +155,6 @@ class CausalLMExporter(
                 # ========================== save debug_case2.onnx ============================ #
                 # ===== flat functions, fold Constants, drop floating nodes(s)/tensor(s) ===== #
                 if logger.isEnabledFor(logging.DEBUG):
-                    # NOTE: no reload after this — `ir.save` restores the model's own tensor
-                    #   references on the way out, and re-opening `onnx_path` here would rewind to
-                    #   the pre-postprocess graph and silently drop everything above
                     save_onnx_ir(model_ir, f"debug__{onnx_path}")
                     Path(f"debug__{onnx_path}.data").unlink(missing_ok=True)
 
@@ -170,16 +169,44 @@ class CausalLMExporter(
                 save_onnx_ir(model_ir, onnx_path)
                 logger.info(f"  {LOG_PREFIX} flattened model local function and saved under `{onnx_path=}`")
         elif self.target == "QNN":
-            return NotImplemented
-            # model = onnx.load(onnx_path, load_external_data=True)
-            # if case_idx == 0:
-            #     # TODO: make Attention K,V input as ONNX output for prefill caching
-            #     # TODO: copy quant params from the generation graph
-            #     pass
-            # elif case_idx == 1:
-            #     pass
-            # # TODO: extract subgraphs excluding GQA
-            # onnx.save(model, onnx_path)
+            if case_idx == 0:
+                del model_ir
+                Path(onnx_path).unlink(missing_ok=True)
+                Path(onnx_path).with_suffix(".onnx.data").unlink(missing_ok=True)
+            elif case_idx == 1:
+                # ===== POSTPROCESS: dynamic IO + Reshape ===== #
+                self.make_dynamic_onnx(model_ir, allowzero=1)
+                logger.info(f"  {LOG_PREFIX} applied dynamic shaping on `{onnx_path=}`")
+
+                # ===== FUSION: fuse the main graph RMSNorms ===== #
+                _n = fuse_rms_norm(model_ir)  # main graph RMSNorms (subgraphs are already fused)
+                if _n:
+                    logger.info(f"  {LOG_PREFIX} fused {_n} main-graph RMSNorm(s) in {onnx_path}")
+
+                # ===== POSTPROCESS: attach sliding window ===== #
+                attach_sliding_window_mask_onnx(model_ir, self._name2module)
+
+                # ========================== save debug_case2.onnx ============================ #
+                # ===== flat functions, fold Constants, drop floating nodes(s)/tensor(s) ===== #
+                if logger.isEnabledFor(logging.DEBUG):
+                    save_onnx_ir(model_ir, f"debug__{onnx_path}")
+                    Path(f"debug__{onnx_path}.data").unlink(missing_ok=True)
+
+                optimize_onnx(model_ir)
+
+                # ===== FUSION: fuse the main graph GroupQueryAttentions ===== #
+                _n = fuse_group_query_attention(model_ir, self.hf_config)  # must be called after optimize_onnx
+                if _n:
+                    logger.info(f"  {LOG_PREFIX} fused {_n} main-graph GroupQueryAttention(s) in {onnx_path}")
+
+                # ===== PARTITION: cut at every GQA, leaving an EPContext per extracted subgraph ===== #
+                subgraph_paths = partition_non_dynamic_subgraphs(model_ir, QNN_SUBGRAPH_DIR)
+                logger.info(
+                    f"  {LOG_PREFIX} extracted {len(subgraph_paths)} static subgraph(s) into `{QNN_SUBGRAPH_DIR}/`"
+                )
+
+                save_onnx_ir(model_ir, onnx_path)
+                logger.info(f"  {LOG_PREFIX} saved the EPContext main graph under `{onnx_path=}`")
         else:
             raise RuntimeError(f"`CausalLMExporter.export(...)` has not assigned `self.target`.")
 

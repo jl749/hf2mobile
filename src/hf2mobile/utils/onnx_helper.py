@@ -231,6 +231,17 @@ def save_onnx_ir(model_ir: ir.Model, save_path: str | PathLike) -> None:
         shutil.rmtree(stage_dir, ignore_errors=True)
 
 
+def empty_valueinfo_shapes(model_ir: ir.Model) -> int:
+    """Drop the shape off from every ValueInfoProto except the model IO."""
+    cleared = 0
+    for node in model_ir.graph:
+        for output in node.outputs:
+            if not output.is_graph_output() and output.shape is not None:
+                output.shape = None
+                cleared += 1
+    return cleared
+
+
 def optimize_onnx(model_ir: ir.Model) -> None:
     """
     Flatten and clean `model_ir` in place.
@@ -242,13 +253,11 @@ def optimize_onnx(model_ir: ir.Model) -> None:
     - inline local functions + drop unused ones
     - Constant to initializers
     - clean dead nodes + drop unused initializers
-    - infer shapes
-
-    `ShapeInferencePass` swaps the big initializers out for graph inputs before it serializes to proto for the C++ inferencer,
-    so the weights are never copied (no disk round-trip).
+    - drop the traced interior shapes, then infer shapes
     """
     InlinePass()(model_ir)
     onnxscript.optimizer.fold_constants(model_ir)
     LiftConstantsToInitializersPass()(model_ir)
     RemoveUnusedNodesPass()(model_ir)
+    empty_valueinfo_shapes(model_ir)  # clear shapes b4 ShapeInferencePass
     ShapeInferencePass(check_type=True, strict_mode=False, data_prop=False)(model_ir)

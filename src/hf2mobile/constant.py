@@ -30,6 +30,7 @@ DEBUG_CONFIG = {
 
 # exporter/causallm.py
 SUPPORTED_TARGETS = ["ORT", "QNN"]
+QNN_SUBGRAPH_DIR = "subgraphs"
 TOKENIZER_FILE = "tokenizer.json"
 TOKENIZER_CONFIG_FILE = "tokenizer_config.json"
 GENERATION_CONFIG_FILE = "generation_config.json"

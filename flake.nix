@@ -65,6 +65,13 @@
           # Rust
           rustToolchain
           maturin
+
+          # QAIRT SDK runtime. The SDK's Python extensions are clang builds needing LLVM's
+          # runtime, which `hf2mobile.qairt` locates in the store and preloads by hand
+          # NOTE: nixpkgs' top-level `libunwind` is the *nongnu* one (`libunwind.so.8`) and does
+          #   not satisfy `libunwind.so.1`; it has to be the llvmPackages one.
+          llvmPackages.libcxx
+          llvmPackages.libunwind
         ];
         env = envVars;
         packages = [];

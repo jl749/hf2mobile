@@ -24,6 +24,7 @@ dependencies = [
 
 [project.scripts]
 hf2mobile-export = "hf2mobile.export:main"
+hf2mobile-compile = "hf2mobile.compile:main"
 hf2mobile-inference = "hf2mobile.infer:main"
 
 # ---------------------------------------------------------------------------
@@ -55,3 +56,7 @@ torch = { index = "pytorch-cpu" }
 
 [dependency-groups]
 dev = ["pytest>=8", "build>=1.2", "pre-commit>=3.7"]
+# `hf2mobile.qairt` / `hf2mobile.compile` drive the QAIRT SDK's own Python modules in-process.
+# Its context-binary-generator modules are pydantic models; the converter half needs nothing extra.
+# Kept out of `dependencies` because only the QNN target touches any of it.
+qnn = ["pydantic>=2.8"]
